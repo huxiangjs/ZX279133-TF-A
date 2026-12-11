@@ -55,14 +55,76 @@
 #define CACHE_WRITEBACK_GRANULE			U(64)
 
 /*
- * Translation tables: 32-bit address spaces suffice (all peripherals <
- * 0x20000000, DDR < 0xA0000000). Worst-case table count for the Phase 1
- * map (L0 + L1 + one L2 per 2 MiB block touched) is 7 — give it 8.
+ * Translation tables: 48-bit address spaces (base level 0, 512 GiB per L0
+ * entry).  TF-A's xlat_tables_v2 only ever uses TTBR0 — with a smaller
+ * address space (e.g. 39-bit → base level 1) the base table lands in TTBR0
+ * which then only covers the LOW half of the address space, and BL31 (at
+ * 0x9ff00000, the high half) faults on its first instruction fetch.  A
+ * 48-bit space makes the base table a level-0 table whose single entry
+ * covers the whole VA range, so TTBR0 reaches 0x9ff00000 correctly.
+ * Worst-case table count for the Phase 1 map (L0 + one L1/L2 per 2 MiB
+ * block touched) is 7 — give it 8.
  */
-#define PLAT_PHY_ADDR_SPACE_SIZE		(ULL(1) << 32)
-#define PLAT_VIRT_ADDR_SPACE_SIZE		(ULL(1) << 32)
+#define PLAT_PHY_ADDR_SPACE_SIZE		(ULL(1) << 48)
+#define PLAT_VIRT_ADDR_SPACE_SIZE		(ULL(1) << 48)
 #define MAX_XLAT_TABLES			U(8)
 #define MAX_MMAP_REGIONS			U(16)
+
+/*
+ * ZX279133_BL31_MMU: 1 = call enable_mmu_el3() in bl31_plat_arch_setup;
+ * 0 = run the EL3 monitor MMU-off.
+ *
+ * Phase 1 ships with this = 0 (MMU-off).  That chain is board-verified
+ * working: boot0 -> SPL -> BL31(EL3) -> ERET(BL33 entry 0x89000000,
+ * SPSR=0x3c9 = EL2h) -> U-Boot proper@EL2 -> ZX279133# prompt
+ * (image u_boot_bl31_p6.bin / bl31_diag27.log).  U-Boot proper enables
+ * its own MMU, so BL31 itself does not need one for Phase 1.
+ *
+ * Why MMU-on is still off — root cause (board-root-caused 2026-12-11):
+ * the code page carries the descriptor XN bit (bit 54 == UPPER_ATTRS(XN)
+ * for the EL3 regime).  TF-A's xlat_tables_v2 marks every MT_RW region
+ * execute-never (W^X policy, reinforced by SCTLR.WXN at enable time), so
+ * with the BL31 window mapped MT_RW the code pages are XN; the first
+ * instruction fetch after SCTLR_EL3.M=1 takes a permission fault, and the
+ * exception vectors live in the same XN window so the fault handler cannot
+ * be fetched either -> recursive fault -> the core wedges (silent bus
+ * hang: no exception printed, no reset — death between the 'd' and 's'
+ * raw-UART trace markers).
+ *
+ * Also fixed on the way (a real bug, not just diagnostics): the raw-UART
+ * trace markers in enable_mmu.S called the C helper zx_uart_marker(),
+ * which per AAPCS clobbers x0 — but x0 held the mmu_cfg_params pointer,
+ * so the next "ldr xN,[x0,#...]" read from 0x6d..0x74 as an address.
+ * That caused the FIRST observed "reset loop"; the markers now reload the
+ * pointer after every call (zx_mmu_cfg_reload).
+ *
+ * Verified CORRECT with the MMU on (so the fault is not here):
+ *   - TCR = 0x80853510: PS=256TB (bits[18:16]=0x5), T0SZ=16 (48-bit VA),
+ *     TG0=4KB — the (1<<48)-1 max_pa fix lands correctly, no off-by-one.
+ *   - MAIR = 0x4400ff (Attr0 = 0xff normal WB RWA).
+ *   - Full walk chain for the BL31 code page VALID end to end:
+ *       L0[0]=..9ff13003 -> L1[2]=..9ff19003 -> L2[255]=..9ff1a003
+ *       -> L3[260]=0x004000009ff047c3 (page, out=0x9ff04000, identity).
+ *   - dcache OFF (SPL sets SCTLR.C=0) => tables live in DDR; the walker
+ *     reads the same bytes the diagnostic dumped — no flush/coherency issue.
+ *
+ * OPEN MYSTERY (the follow-up): the code section was re-mapped READ-ONLY
+ * (MT_RO == executable: no MT_RW / MT_EXECUTE_NEVER => per the source the
+ * descriptor XN bit must NOT be set), both as an overlay on the RW window
+ * (imx9 idiom) and as a non-overlapping W^X split
+ * ([BL31_BASE,BL_CODE_END)=RO + [BL_CODE_END,BL31_LIMIT)=RW; readelf
+ * confirms .data starts exactly at BL_CODE_END==__RO_END__==0x9ff07000).
+ * Yet the code-page L3 descriptor STILL shows bit 54 (XN), and the
+ * overlay vs non-overlapping builds produced the IDENTICAL descriptor
+ * (0x004000009ff047c3).  So the RO mapping did not clear XN as the source
+ * logic predicts.  Next steps: verify BL_CODE_BASE/BL_CODE_END resolve to
+ * __RO_START__/__RO_END__ (0x9ff00000/0x9ff07000) in the linked image and
+ * that init_xlat_tables actually applies them; inspect TF-A's overlapping-
+ * region merge (it keeps the first mapping's XN); or debug with JTAG.
+ * Set this macro to 1 to re-attempt; all diagnostic infrastructure (walk
+ * dump, raw markers, exception vectors, WDT-stop) is still in tree.
+ */
+#define ZX279133_BL31_MMU			U(0)
 
 /* GICv3 */
 #define GICD_BASE				ULL(0x500000)
@@ -80,6 +142,14 @@
 
 /* Reboot control register (vendor reset_cpu, board-verified) */
 #define ZX279133_REBOOT_REG			ULL(0x10e10204)
+/*
+ * Page-aligned base of the reboot control block for the BL31 MMU mapping.
+ * xlat_tables_v2 rejects a non-page-aligned region base (mmap_add_region_check
+ * -> -EINVAL), and the register itself sits at 0x...204.  Map the whole page
+ * [0x10e10000, 0x10e11000); PSCI system_reset still accesses
+ * ZX279133_REBOOT_REG directly (identity-mapped flat region).
+ */
+#define ZX279133_REBOOT_REG_BASE		ULL(0x10e10000)
 
 /* System counter frequency (matches osc25m; vendor programs CNTFRQ=25 MHz) */
 #define ZX279133_SYS_CNTFRQ			UL(25000000)

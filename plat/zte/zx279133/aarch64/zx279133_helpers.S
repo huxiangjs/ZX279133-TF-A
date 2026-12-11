@@ -58,6 +58,10 @@ endfunc plat_my_core_pos
  * U-Boot lowlevel_init): enable the counter block via 0x700000 bit 0
  * (EL3-only register; dmb sy on each side), then program CNTFRQ_EL0 =
  * 25 MHz (EL3-writable; the counter frequency the whole chain assumes).
+ * CPUECTLR_EL1.SMPEN (s3_1_c15_c2_1 bit 6) is set as well — the vendor
+ * entry and U-Boot's lowlevel_init both do it at EL3; with the BL31
+ * chain U-Boot proper enters at EL2 (where the write would UNDEF), so
+ * the EL3 stage must do it.
  */
 func zx279133_timer_init
 	dsb	sy
@@ -68,6 +72,9 @@ func zx279133_timer_init
 	dsb	sy
 	ldr	x0, =ZX279133_SYS_CNTFRQ
 	msr	cntfrq_el0, x0
+	mrs	x1, s3_1_c15_c2_1
+	orr	x1, x1, #0x40
+	msr	s3_1_c15_c2_1, x1
 	isb
 	ret
 endfunc zx279133_timer_init
@@ -92,17 +99,17 @@ func plat_crash_console_init
 	mov_imm	x0, ZX279133_UART0_BASE
 	mov_imm	x1, ZX279133_UART0_CLKIN_HZ
 	mov_imm	x2, ZX279133_CONSOLE_BAUDRATE
-	b	console_pl011_core_init
+	b	console_zx279133_core_init
 endfunc plat_crash_console_init
 
 /* int plat_crash_console_putc(int c); clobbers x1, x2 */
 func plat_crash_console_putc
 	mov_imm	x1, ZX279133_UART0_BASE
-	b	console_pl011_core_putc
+	b	console_zx279133_core_putc
 endfunc plat_crash_console_putc
 
 /* void plat_crash_console_flush(void); clobbers x0, x1 */
 func plat_crash_console_flush
 	mov_imm	x0, ZX279133_UART0_BASE
-	b	console_pl011_core_flush
+	b	console_zx279133_core_flush
 endfunc plat_crash_console_flush

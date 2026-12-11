@@ -20,8 +20,9 @@ BL31_SOURCES += \
 	lib/cpus/aarch64/cortex_a53.S \
 	plat/common/plat_gicv3.c \
 	plat/common/plat_psci_common.c \
-	drivers/arm/pl011/aarch64/pl011_console.S \
+	${PLAT_ZX279133}/aarch64/zx279133_console.S \
 	${PLAT_ZX279133}/aarch64/zx279133_helpers.S \
+	${PLAT_ZX279133}/aarch64/zx279133_vectors.S \
 	${PLAT_ZX279133}/zx279133_topology.c \
 	${PLAT_ZX279133}/zx279133_bl31_setup.c \
 	${PLAT_ZX279133}/zx279133_gicv3.c \
@@ -40,5 +41,11 @@ LOG_LEVEL := 40
 # Phase 1: only CPU0 runs at cold boot; CPU1 release (PSCI CPU_ON) is stubbed
 # until the SoC CPU hotplug mechanism is reverse-engineered (Phase 2).
 COLD_BOOT_SINGLE_CPU := 1
+
+# DIAGNOSTIC (Phase 1): trace markers inside enable_mmu_direct_el3 (find the
+# exact instruction that kills the core during MMU bring-up).  Remove once
+# the fault is root-caused.
+ZX279133_MMU_TRACE := 1
+CFLAGS += -DZX279133_MMU_TRACE
 
 ENABLE_SVE_FOR_NS := 0
