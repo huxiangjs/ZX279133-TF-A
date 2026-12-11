@@ -80,15 +80,16 @@
  * (image u_boot_bl31_p6.bin / bl31_diag27.log).  U-Boot proper enables
  * its own MMU, so BL31 itself does not need one for Phase 1.
  *
- * Why MMU-on is still off — root cause (board-root-caused 2026-12-11):
- * the code page carries the descriptor XN bit (bit 54 == UPPER_ATTRS(XN)
- * for the EL3 regime).  TF-A's xlat_tables_v2 marks every MT_RW region
- * execute-never (W^X policy, reinforced by SCTLR.WXN at enable time), so
- * with the BL31 window mapped MT_RW the code pages are XN; the first
- * instruction fetch after SCTLR_EL3.M=1 takes a permission fault, and the
- * exception vectors live in the same XN window so the fault handler cannot
- * be fetched either -> recursive fault -> the core wedges (silent bus
- * hang: no exception printed, no reset).
+ * Why MMU-on is still off (board-root-caused 2026-12-11): the code page
+ * carries the descriptor XN bit (bit 54 == UPPER_ATTRS(XN) for the EL3
+ * regime), so the first instruction fetch after SCTLR_EL3.M=1 takes a
+ * permission fault, and the exception vectors live in the same XN window
+ * so the fault handler cannot be fetched either -> recursive fault -> the
+ * core wedges (silent bus hang: no exception printed, no reset).  WHY the
+ * XN bit ends up on a read-only code page is the open mystery characterised
+ * below; the first guess ("the BL31 window is mapped MT_RW, so xlat's W^X
+ * policy makes code XN") is ruled out - the code region is mapped MT_RO
+ * (attr=2), which per xlat_tables_core.c:203 cannot set XN.
  *
  * (Historical note: the bring-up raw-UART trace markers used to clobber x0
  * — which held the mmu_cfg_params pointer — causing the first observed
