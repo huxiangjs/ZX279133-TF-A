@@ -2,15 +2,19 @@
  * Copyright (c) 2026, huxiang <huxiangjs>
  * SPDX-License-Identifier: BSD-3-Clause
  *
- * ZTE ZX279133 BL31 diagnostic exception vectors.
+ * ZTE ZX279133 BL31 EL3 exception vectors.
  *
- * DIAGNOSTIC (Phase 1): the boot chain dies inside enable_mmu_el3(0) with
- * no output — the stock TF-A vector table routes an unhandled EL3 sync
- * exception to inject_undef64() and re-erets silently, so the fault is
- * invisible.  These vectors print ESR_EL3/ELR_EL3/FAR_EL3 through the
- * crash console and then loop forever, making the exact fault point
- * visible on the UART.  Installed by zx279133_bl31_setup.c just before
- * the MMU enable; remove once the fault is root-caused.
+ * The stock TF-A vector table routes an unhandled EL3 sync exception to
+ * inject_undef64() and re-erets silently, so an EL3 fault is invisible on
+ * the console.  These vectors instead print ESR_EL3/ELR_EL3/FAR_EL3 through
+ * the crash console and then hang, making any EL3 fault visible on the UART.
+ * Installed by zx279133_bl31_setup.c just before the MMU enable (it is also
+ * the platform's only explicit VBAR_EL3 setup point).
+ *
+ * History: added as bring-up diagnostics for an MMU-enable hang that is now
+ * root-caused and fixed (an overlapping W^X map left the code pages XN — see
+ * platform_def.h).  They are kept as a permanent fault alarm, not as
+ * diagnostics to remove.
  */
 
 #include <asm_macros.S>
@@ -29,8 +33,9 @@
 /*
  * void zx279133_exc_print(void)
  * Print the EL3 exception state (x0=ESR, x1=ELR, x2=FAR) via the crash
- * console, then hang.  All EL3 system registers remain readable (the MMU
- * is off at the point of the fault).
+ * console, then hang.  The crash path stays reachable with the MMU on: the
+ * UART, these vectors and the page tables are all mapped, and the vectors
+ * live in the read-only executable BL31 window.
  */
 func zx279133_exc_print
 	mov_imm	x0, ZX279133_UART0_BASE

@@ -51,17 +51,14 @@
 		/* MAIR */
 		ldr	x1, [x0, #(MMU_CFG_MAIR << 3)]
 		_msr	mair, \el, x1
-		dsb	sy
 
 		/* TCR */
 		ldr	x2, [x0, #(MMU_CFG_TCR << 3)]
 		_msr	tcr, \el, x2
-		dsb	sy
 
 		/* TTBR */
 		ldr	x3, [x0, #(MMU_CFG_TTBR0 << 3)]
 		_msr	ttbr0, \el, x3
-		dsb	sy
 
 		/*
 		 * Ensure all translation table writes have drained into memory, the TLB

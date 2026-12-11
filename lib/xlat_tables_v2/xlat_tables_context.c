@@ -11,7 +11,6 @@
 #include <platform_def.h>
 
 #include <common/debug.h>
-#include <lib/mmio.h>
 #include <lib/spinlock.h>
 #include <lib/xlat_tables/xlat_tables_defs.h>
 #include <lib/xlat_tables/xlat_tables_v2.h>
@@ -273,16 +272,8 @@ void enable_mmu_el2(unsigned int flags)
 
 void enable_mmu_el3(unsigned int flags)
 {
-	/*
-	 * ZX279133: program the TCR physical-address size explicitly for the
-	 * full 48-bit space rather than deriving it from tf_xlat_ctx.max_pa.
-	 * The BL31 window sits at the very top of DDR (0x9ff00000-0xa0000000)
-	 * and the translation tables live inside it, so a 48-bit PS keeps the
-	 * whole window — and the tables themselves — reachable through the
-	 * walk regardless of how max_pa is computed.
-	 */
 	setup_mmu_cfg((uint64_t *)&mmu_cfg_params, flags,
-		      tf_xlat_ctx.base_table, (1ULL << 48) - 1,
+		      tf_xlat_ctx.base_table, MAX_PHYS_ADDR,
 		      tf_xlat_ctx.va_max_address, EL3_REGIME);
 	enable_mmu_direct_el3(flags);
 }

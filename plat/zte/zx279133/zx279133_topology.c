@@ -7,8 +7,9 @@
  * MPIDR note: the SR1010 kernel DTS describes cpu@0/cpu@1 with reg = 0x0/
  * 0x1 (affinity above Aff0 tied to zero on this SoC). The mapping below is
  * deliberately permissive (Aff0 < 2 accepted, upper bits ignored) so an
- * unexpected U/MT/Aff2-Aff3 wiring cannot wedge a UP boot; SPL prints the
- * runtime MPIDR on first boot to confirm the assumption (Phase 2 checklist).
+ * unexpected U/MT/Aff2-Aff3 wiring cannot wedge a UP boot. (Confirming the
+ * runtime MPIDR is a Phase 2 checklist item — SPL itself is silent, it has
+ * no console registered.)
  */
 
 #include <arch.h>
