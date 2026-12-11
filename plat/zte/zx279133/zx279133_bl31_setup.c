@@ -74,7 +74,7 @@ void bl31_early_platform_setup2(u_register_t arg0, u_register_t arg1,
 	 */
 	zx279133_timer_init();
 
-	NOTICE("BL31: ZTE ZX279133 minimal EL3 monitor (Phase 1)\n");
+	NOTICE("BL31: ZTE ZX279133 minimal EL3 monitor\n");
 	NOTICE("BL31: BL31 window %lx - %lx, %u core(s)\n",
 	       (unsigned long)BL31_BASE, (unsigned long)BL31_LIMIT,
 	       (unsigned int)PLATFORM_CORE_COUNT);
@@ -220,7 +220,7 @@ void bl31_plat_arch_setup(void)
 	 * its own MMU, so the full chain is board-verified working MMU-off.
 	 * Set ZX279133_BL31_MMU=1 to re-attempt the MMU-on path (follow-up).
 	 */
-	NOTICE("BL31: MMU disabled (Phase 1) — EL3 monitor runs MMU-off\n");
+	NOTICE("BL31: MMU disabled — EL3 monitor runs MMU-off\n");
 #endif
 }
 
