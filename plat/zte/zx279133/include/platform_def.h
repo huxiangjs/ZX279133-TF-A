@@ -107,7 +107,11 @@
  * I-cache caveat: enable_mmu_direct_el3 ORs in WXN|C|M only — the SCTLR I
  * bit is preserved from the pre-existing SCTLR_EL3 value, not set by the
  * enable mask.  The measured SCTLR has I=1 (I-cache on), but that is
- * inherited state, not an explicit enable by the MMU-on path.
+ * inherited state, not an explicit enable by the MMU-on path.  User
+ * decision (2026-12-11): KEEP the inherited state — the board is verified
+ * working with I=1, this matches upstream TF-A, and I-cache=0 would be a
+ * performance-only concern (no correctness risk), so no explicit SCTLR.I
+ * set is added.
  */
 #define ZX279133_BL31_MMU			U(1)
 
