@@ -11,6 +11,7 @@
 #include <platform_def.h>
 
 #include <common/debug.h>
+#include <lib/mmio.h>
 #include <lib/spinlock.h>
 #include <lib/xlat_tables/xlat_tables_defs.h>
 #include <lib/xlat_tables/xlat_tables_v2.h>
@@ -270,12 +271,112 @@ void enable_mmu_el2(unsigned int flags)
 	enable_mmu_direct_el2(flags);
 }
 
+/*
+ * DIAGNOSTIC (Phase 1): write a single char straight to the ZTE UART
+ * (physical access, no console driver, no MMU dependency).  Used to
+ * pinpoint the exact instruction that kills the core inside
+ * enable_mmu_direct_el3.  Remove once the fault is root-caused.
+ */
+void zx_uart_marker(char c)
+{
+	uint64_t fr;
+
+	do {
+		fr = mmio_read_32(ZX279133_UART0_BASE + 0x14);
+	} while (fr & (1 << 5)); /* TXFF */
+	mmio_write_32(ZX279133_UART0_BASE + 0x04, (uint32_t)c);
+}
+
 void enable_mmu_el3(unsigned int flags)
 {
+	/*
+	 * DIAGNOSTIC FIX (Phase 1): pass max_pa = 48-bit address space so the
+	 * TCR PS field is programmed for 256 TB.  The stock MAX_PHYS_ADDR is
+	 * tf_xlat_ctx.max_pa, which init_xlat_tables leaves at 0 (no regions
+	 * added yet at this point on some paths) — tcr_physical_addr_size_bits(0)
+	 * then returns the smallest size (40 bits), and the page tables (at
+	 * 0x9ff11000, above 40 bits) become unreachable through the walk,
+	 * hanging the bus.  48-bit PS covers the whole DDR window.
+	 */
 	setup_mmu_cfg((uint64_t *)&mmu_cfg_params, flags,
-		      tf_xlat_ctx.base_table, MAX_PHYS_ADDR,
+		      tf_xlat_ctx.base_table, (1ULL << 48) - 1,
 		      tf_xlat_ctx.va_max_address, EL3_REGIME);
+	/*
+	 * DIAGNOSTIC (Phase 1): the boot chain dies silently inside
+	 * enable_mmu_direct_el3.  Dump the decisive register values + the
+	 * base-table descriptor before the assembly helper runs, then let it
+	 * run.  If the values are sane the death is a bus hang in the
+	 * page-table walk (no exception is taken at all); if a descriptor is
+	 * malformed the fault is visible here.
+	 */
+	{
+		unsigned int i;
+
+		ERROR("MMU: tcr=%016llx ttbr0=%016llx mair=%016llx\n",
+		      (unsigned long long)mmu_cfg_params[MMU_CFG_TCR],
+		      (unsigned long long)mmu_cfg_params[MMU_CFG_TTBR0],
+		      (unsigned long long)mmu_cfg_params[MMU_CFG_MAIR]);
+		ERROR("MMU: base_table=%p entries=%u level=%u\n",
+		      tf_xlat_ctx.base_table,
+		      tf_xlat_ctx.base_table_entries,
+		      tf_xlat_ctx.base_level);
+		for (i = 0; i < tf_xlat_ctx.base_table_entries; i++) {
+			uint64_t d = tf_xlat_ctx.base_table[i];
+
+			if (d & 1)
+				ERROR("MMU: L0[%u]=%016llx\n", i,
+				      (unsigned long long)d);
+		}
+		/*
+		 * DIAGNOSTIC: walk the full translation chain for a BL31 code
+		 * address and print every descriptor, so the level at which the
+		 * chain breaks (invalid / malformed / pointing outside DDR) is
+		 * visible BEFORE the MMU is enabled.  Runs with the MMU off, so
+		 * the table reads are plain physical accesses.
+		 */
+		{
+			uintptr_t tbl = (uintptr_t)tf_xlat_ctx.base_table;
+			uint64_t va = 0x9ff04530ULL; /* BL31 code (enable_mmu_*) */
+			int lvl;
+
+			for (lvl = (int)tf_xlat_ctx.base_level; lvl < 4; lvl++) {
+				unsigned int idx;
+				int shift = 39 - 9 * lvl;
+				uint64_t d;
+
+				if (shift < 12)
+					break;
+				idx = (unsigned int)((va >> shift) & 0x1ffU);
+				d = ((const uint64_t *)tbl)[idx];
+				ERROR("MMU: walk L%d[%u] tbl=%p desc=%016llx\n",
+				      lvl, idx, (void *)tbl,
+				      (unsigned long long)d);
+				if ((d & 3) == 0) {
+					ERROR("MMU: walk L%d INVALID -> break\n",
+					      lvl);
+					break;
+				}
+				if ((d & 2) == 0) {
+					ERROR("MMU: walk L%d BLOCK out=%016llx\n",
+					      lvl,
+					      (unsigned long long)
+					      (d & 0x0000FFFFFFFFF000ULL));
+					break;
+				}
+				if (lvl == 3) {
+					ERROR("MMU: walk L3 PAGE out=%016llx\n",
+					      (unsigned long long)
+					      (d & 0x0000FFFFFFFFF000ULL));
+					break;
+				}
+				tbl = (uintptr_t)(d & 0x0000FFFFFFFFF000ULL);
+			}
+		}
+		/* DIAGNOSTIC: raw-UART markers around the assembly helper */
+		zx_uart_marker('G');
+	}
 	enable_mmu_direct_el3(flags);
+	zx_uart_marker('H');
 }
 
 void enable_mmu(unsigned int flags)
