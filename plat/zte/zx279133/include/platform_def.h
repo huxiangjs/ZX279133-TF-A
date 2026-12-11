@@ -88,15 +88,13 @@
  * instruction fetch after SCTLR_EL3.M=1 takes a permission fault, and the
  * exception vectors live in the same XN window so the fault handler cannot
  * be fetched either -> recursive fault -> the core wedges (silent bus
- * hang: no exception printed, no reset — death between the 'd' and 's'
- * raw-UART trace markers).
+ * hang: no exception printed, no reset).
  *
- * Also fixed on the way (a real bug, not just diagnostics): the raw-UART
- * trace markers in enable_mmu.S called the C helper zx_uart_marker(),
- * which per AAPCS clobbers x0 — but x0 held the mmu_cfg_params pointer,
- * so the next "ldr xN,[x0,#...]" read from 0x6d..0x74 as an address.
- * That caused the FIRST observed "reset loop"; the markers now reload the
- * pointer after every call (zx_mmu_cfg_reload).
+ * (Historical note: the bring-up raw-UART trace markers used to clobber x0
+ * — which held the mmu_cfg_params pointer — causing the first observed
+ * "reset loop".  Those markers and the x0-reload workaround have since
+ * been removed from the tree as debug leftovers; kept here only as a
+ * record of the investigation.)
  *
  * Verified CORRECT with the MMU on (so the fault is not here):
  *   - TCR = 0x80853510: PS=256TB (bits[18:16]=0x5), T0SZ=16 (48-bit VA),
@@ -108,21 +106,36 @@
  *   - dcache OFF (SPL sets SCTLR.C=0) => tables live in DDR; the walker
  *     reads the same bytes the diagnostic dumped — no flush/coherency issue.
  *
- * OPEN MYSTERY (the follow-up): the code section was re-mapped READ-ONLY
- * (MT_RO == executable: no MT_RW / MT_EXECUTE_NEVER => per the source the
- * descriptor XN bit must NOT be set), both as an overlay on the RW window
- * (imx9 idiom) and as a non-overlapping W^X split
- * ([BL31_BASE,BL_CODE_END)=RO + [BL_CODE_END,BL31_LIMIT)=RW; readelf
- * confirms .data starts exactly at BL_CODE_END==__RO_END__==0x9ff07000).
- * Yet the code-page L3 descriptor STILL shows bit 54 (XN), and the
- * overlay vs non-overlapping builds produced the IDENTICAL descriptor
- * (0x004000009ff047c3).  So the RO mapping did not clear XN as the source
- * logic predicts.  Next steps: verify BL_CODE_BASE/BL_CODE_END resolve to
- * __RO_START__/__RO_END__ (0x9ff00000/0x9ff07000) in the linked image and
- * that init_xlat_tables actually applies them; inspect TF-A's overlapping-
- * region merge (it keeps the first mapping's XN); or debug with JTAG.
- * Set this macro to 1 to re-attempt; all diagnostic infrastructure (walk
- * dump, raw markers, exception vectors, WDT-stop) is still in tree.
+ * OPEN MYSTERY (the follow-up) — now definitively characterised (2026-12-11,
+ * runtime region-list dump, capture bl31_xn1.log): the code page is NOT
+ * overlapped by anything.  The dump shows exactly 7 static regions —
+ * 5 peripherals (attr=8, MT_DEVICE|MT_RW) + reg[5] (RO: va=0x9ff00000
+ * size=0x7000 attr=2 == MT_MEMORY|MT_RO|MT_SECURE) + reg[6] (RW:
+ * va=0x9ff07000 size=0xf9000 attr=0xa).  The walked code VA 0x9ff04530
+ * lies SOLELY inside reg[5] (attr=2).  Per xlat_tables_core.c:203 the XN
+ * descriptor bit is set only when `(attr & MT_RW) || (attr & MT_EXECUTE_NEVER)`;
+ * for attr=2 both are zero, and xlat_arch_regime_get_xn_desc(EL3)
+ * (= UPPER_ATTRS(XN) == bit 54) is reachable ONLY from that gated branch
+ * (and the device-memory branch).  So TF-A's source CANNOT set bit 54 for
+ * this page — yet the built L3 descriptor is 0x004000009ff047c3 (bit 54
+ * set).  This rules out the overlap-merge hypothesis (no overlap exists).
+ *
+ * KEY CLUE: U-Boot proper enables its OWN MMU at EL2 and runs fine — so
+ * the hardware page-walker executes code from normal-memory pages at EL2.
+ * The XN-on-RO anomaly is therefore specific to the EL3 regime / TF-A's
+ * EL3 xlat build path, NOT a hardware walker limitation.  Most likely a
+ * TF-A v2.16 EL3 xlat_tables bug or a build/link-layout interaction.
+ *
+ * Follow-up options: (a) debug init_xlat_tables' descriptor construction
+ * with JTAG / a TF-A source build; (b) compare against a known-good TF-A
+ * platform's EL3 page descriptors; (c) try a different TF-A version.  The
+ * bring-up diagnostic infrastructure (region/walk dumps, raw-UART markers,
+ * trace flag) has been REMOVED from the tree as debug leftovers — it is
+ * preserved in git history (commit 8b1f093) should a future attempt need
+ * it.  The diagnostic exception vectors (zx279133_vectors.S) and the WDT-
+ * stop remain in tree.  MMU-off is functionally sufficient — it serves
+ * Phase 1 (proper@EL2 prompt) AND Phase 2 (PSCI/SMP: the kernel enables
+ * its own MMU), so this mystery does not block the boot chain.
  */
 #define ZX279133_BL31_MMU			U(0)
 

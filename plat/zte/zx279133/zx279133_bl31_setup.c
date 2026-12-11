@@ -41,11 +41,8 @@ void bl31_early_platform_setup2(u_register_t arg0, u_register_t arg1,
 	bl_params_node_t *bl_params;
 
 	/*
-	 * Bring-up diagnostic ordering: register the console and print a
-	 * marker BEFORE anything else, so that "BL31: early setup reached"
-	 * on the serial line proves BL31 was entered at all.  (Originally
-	 * zx279133_timer_init() ran first; if it or the entry path were the
-	 * problem the banner would never appear and we could not tell.)
+	 * Register the console first — everything downstream (GIC/timer
+	 * bring-up, the TF-A banner) logs through it.
 	 */
 	(void)console_zx279133_register(ZX279133_UART0_BASE,
 					ZX279133_UART0_CLKIN_HZ,
@@ -54,14 +51,10 @@ void bl31_early_platform_setup2(u_register_t arg0, u_register_t arg1,
 	console_set_scope(&console, CONSOLE_FLAG_BOOT | CONSOLE_FLAG_RUNTIME |
 			  CONSOLE_FLAG_CRASH);
 
-	NOTICE("BL31: early setup reached (console up)\n");
-
 	/*
-	 * DIAGNOSTIC: stop the four LSP1 watchdogs (same sequence as the U-Boot
-	 * boot0 hook — write KEY to LOCK at base+0x1c).  If the board resets
-	 * during BL31 bring-up (observed: reset right after the MAIR write in
-	 * enable_mmu_direct_el3), the watchdogs are the only reset source left
-	 * once exceptions are ruled out — this both fixes it and proves it.
+	 * Stop the four LSP1 watchdogs (same sequence as the U-Boot boot0
+	 * hook — write KEY to LOCK at base+0x1c) so nothing resets the SoC
+	 * while BL31/proper are still coming up.
 	 */
 	{
 		uint32_t key = 0x12340000;
@@ -137,16 +130,6 @@ void bl31_platform_setup(void)
 	zx279133_gic_init();
 }
 
-void bl31_plat_runtime_setup(void)
-{
-	/*
-	 * DIAGNOSTIC: last BL31 hook before bl31_main falls through to
-	 * console_flush / el3_exit (ERET into BL33).  If this marker prints,
-	 * BL31 completed cold boot and the death (if any) is at/after the ERET.
-	 */
-	NOTICE("BL31: plat_runtime_setup — last stop before ERET to BL33\n");
-}
-
 static const mmap_region_t zx279133_mmap[] = {
 	MAP_REGION_FLAT(GICD_BASE, GICD_SIZE,
 			MT_DEVICE | MT_RW | MT_SECURE),
@@ -173,8 +156,7 @@ void bl31_plat_arch_setup(void)
 	 * first instruction fetch after SCTLR_EL3.M=1 then takes a permission
 	 * fault; the exception vectors live in the same window, so the fault
 	 * handler cannot be fetched either -> recursive fault -> the core wedges
-	 * (silent bus hang: no exception printed, no reset — exactly what the
-	 * serial capture shows, death between the 'd' and 's' trace markers).
+	 * (silent bus hang: no exception printed, no reset).
 	 *
 	 * Layering an RO code map ON TOP of an RW window map (the usual imx9
 	 * idiom) does NOT fix this here: TF-A MERGES overlapping regions and

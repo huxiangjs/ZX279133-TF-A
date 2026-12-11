@@ -39,13 +39,8 @@ PROGRAMMABLE_RESET_ADDRESS := 1
 LOG_LEVEL := 40
 
 # Phase 1: only CPU0 runs at cold boot; CPU1 release (PSCI CPU_ON) is stubbed
-# until the SoC CPU hotplug mechanism is reverse-engineered (Phase 2).
+# until the SoC CPU hotplug mechanism is reverse-engineered (Phase 2 — see
+# AGENTS.md: the physical release exists in no available reference).
 COLD_BOOT_SINGLE_CPU := 1
-
-# DIAGNOSTIC (Phase 1): trace markers inside enable_mmu_direct_el3 (find the
-# exact instruction that kills the core during MMU bring-up).  Remove once
-# the fault is root-caused.
-ZX279133_MMU_TRACE := 1
-CFLAGS += -DZX279133_MMU_TRACE
 
 ENABLE_SVE_FOR_NS := 0
