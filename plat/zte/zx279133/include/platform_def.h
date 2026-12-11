@@ -74,22 +74,23 @@
  * ZX279133_BL31_MMU: 1 = call enable_mmu_el3() in bl31_plat_arch_setup;
  * 0 = run the EL3 monitor MMU-off.
  *
- * Phase 1 ships with this = 0 (MMU-off).  That chain is board-verified
- * working: boot0 -> SPL -> BL31(EL3) -> ERET(BL33 entry 0x89000000,
- * SPSR=0x3c9 = EL2h) -> U-Boot proper@EL2 -> ZX279133# prompt
- * (image u_boot_bl31_p6.bin / bl31_diag27.log).  U-Boot proper enables
- * its own MMU, so BL31 itself does not need one for Phase 1.
+ * Ships = 1 (MMU-on), board-verified 2026-12-11: the EL3 monitor runs with
+ * the MMU on (SCTLR_EL3 = 0x30cd183f: M=1, C=1, I=1, WXN=1) and the full
+ * chain boots — boot0 -> SPL -> BL31(EL3) -> ERET(BL33 entry 0x89000000,
+ * SPSR=0x3c9 = EL2h) -> U-Boot proper@EL2 -> ZX279133# prompt.
  *
- * Why MMU-on is still off (board-root-caused 2026-12-11): the code page
- * carries the descriptor XN bit (bit 54 == UPPER_ATTRS(XN) for the EL3
- * regime), so the first instruction fetch after SCTLR_EL3.M=1 takes a
- * permission fault, and the exception vectors live in the same XN window
- * so the fault handler cannot be fetched either -> recursive fault -> the
- * core wedges (silent bus hang: no exception printed, no reset).  WHY the
- * XN bit ends up on a read-only code page is the open mystery characterised
- * below; the first guess ("the BL31 window is mapped MT_RW, so xlat's W^X
- * policy makes code XN") is ruled out - the code region is mapped MT_RO
- * (attr=2), which per xlat_tables_core.c:203 cannot set XN.
+ * The earlier MMU-on hang ("XN on a read-only code page") is RESOLVED.
+ * Root cause: the first bring-up used an OVERLAPPING W^X layout — the whole
+ * BL31 window mapped MT_RW first, then an MT_RO code map layered on top.
+ * TF-A's xlat_tables_v2 merges overlapping regions and keeps the FIRST
+ * mapping's XN bit; MT_RW is XN (W^X policy), so the code pages kept the RW
+ * layer's descriptor XN (bit 54).  The first instruction fetch after
+ * SCTLR_EL3.M=1 took a permission fault; the vectors shared the window, so
+ * the fault handler could not be fetched either -> recursive fault -> wedge.
+ * It looked like a TF-A bug because a region-list dump showed no overlap and
+ * the code region as MT_RO attr=2 (which per xlat_tables_core.c cannot set
+ * XN) — but the bit-54 reading came from the overlapping layout, the dump
+ * from the non-overlapping one; they were never the same build.
  *
  * (Historical note: the bring-up raw-UART trace markers used to clobber x0
  * — which held the mmu_cfg_params pointer — causing the first observed
@@ -97,48 +98,18 @@
  * been removed from the tree as debug leftovers; kept here only as a
  * record of the investigation.)
  *
- * Verified CORRECT with the MMU on (so the fault is not here):
- *   - TCR = 0x80853510: PS=256TB (bits[18:16]=0x5), T0SZ=16 (48-bit VA),
- *     TG0=4KB — the (1<<48)-1 max_pa fix lands correctly, no off-by-one.
- *   - MAIR = 0x4400ff (Attr0 = 0xff normal WB RWA).
- *   - Full walk chain for the BL31 code page VALID end to end:
- *       L0[0]=..9ff13003 -> L1[2]=..9ff19003 -> L2[255]=..9ff1a003
- *       -> L3[260]=0x004000009ff047c3 (page, out=0x9ff04000, identity).
- *   - dcache OFF (SPL sets SCTLR.C=0) => tables live in DDR; the walker
- *     reads the same bytes the diagnostic dumped — no flush/coherency issue.
+ * Fix: the NON-OVERLAPPING W^X split in bl31_plat_arch_setup — each page is
+ * mapped exactly once.  [BL31_BASE, BL_CODE_END) is MT_RO (code + rodata +
+ * vectors; MT_RO is executable, no XN), [BL_CODE_END, BL31_LIMIT) is MT_RW
+ * (data; XN is fine).  A construction-time descriptor dump then showed every
+ * code page clean (bit 54 = 0), and MMU-on has worked since.
  *
- * OPEN MYSTERY (the follow-up) — now definitively characterised (2026-12-11,
- * runtime region-list dump, capture bl31_xn1.log): the code page is NOT
- * overlapped by anything.  The dump shows exactly 7 static regions —
- * 5 peripherals (attr=8, MT_DEVICE|MT_RW) + reg[5] (RO: va=0x9ff00000
- * size=0x7000 attr=2 == MT_MEMORY|MT_RO|MT_SECURE) + reg[6] (RW:
- * va=0x9ff07000 size=0xf9000 attr=0xa).  The walked code VA 0x9ff04530
- * lies SOLELY inside reg[5] (attr=2).  Per xlat_tables_core.c:203 the XN
- * descriptor bit is set only when `(attr & MT_RW) || (attr & MT_EXECUTE_NEVER)`;
- * for attr=2 both are zero, and xlat_arch_regime_get_xn_desc(EL3)
- * (= UPPER_ATTRS(XN) == bit 54) is reachable ONLY from that gated branch
- * (and the device-memory branch).  So TF-A's source CANNOT set bit 54 for
- * this page — yet the built L3 descriptor is 0x004000009ff047c3 (bit 54
- * set).  This rules out the overlap-merge hypothesis (no overlap exists).
- *
- * KEY CLUE: U-Boot proper enables its OWN MMU at EL2 and runs fine — so
- * the hardware page-walker executes code from normal-memory pages at EL2.
- * The XN-on-RO anomaly is therefore specific to the EL3 regime / TF-A's
- * EL3 xlat build path, NOT a hardware walker limitation.  Most likely a
- * TF-A v2.16 EL3 xlat_tables bug or a build/link-layout interaction.
- *
- * Follow-up options: (a) debug init_xlat_tables' descriptor construction
- * with JTAG / a TF-A source build; (b) compare against a known-good TF-A
- * platform's EL3 page descriptors; (c) try a different TF-A version.  The
- * bring-up diagnostic infrastructure (region/walk dumps, raw-UART markers,
- * trace flag) has been REMOVED from the tree as debug leftovers — it is
- * preserved in git history (commit 8b1f093) should a future attempt need
- * it.  The diagnostic exception vectors (zx279133_vectors.S) and the WDT-
- * stop remain in tree.  MMU-off is functionally sufficient — it serves
- * Phase 1 (proper@EL2 prompt) AND Phase 2 (PSCI/SMP: the kernel enables
- * its own MMU), so this mystery does not block the boot chain.
+ * I-cache caveat: enable_mmu_direct_el3 ORs in WXN|C|M only — the SCTLR I
+ * bit is preserved from the pre-existing SCTLR_EL3 value, not set by the
+ * enable mask.  The measured SCTLR has I=1 (I-cache on), but that is
+ * inherited state, not an explicit enable by the MMU-on path.
  */
-#define ZX279133_BL31_MMU			U(0)
+#define ZX279133_BL31_MMU			U(1)
 
 /* GICv3 */
 #define GICD_BASE				ULL(0x500000)

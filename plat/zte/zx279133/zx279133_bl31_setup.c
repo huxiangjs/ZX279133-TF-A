@@ -175,7 +175,7 @@ void bl31_plat_arch_setup(void)
 	 *   [BL_CODE_END, BL31_LIMIT)  .data/.stacks/.bss/.per_cpu/.xlat_table/
 	 *       .coherent_ram, READ-WRITE.  Execute-never is fine — none of it
 	 *       is ever fetched.  (readelf confirms .data starts exactly at
-	 *       BL_CODE_END == __RO_END__ == 0x9ff07000, so nothing writable is
+	 *       BL_CODE_END == __RO_END__ == 0x9ff06000, so nothing writable is
 	 *       in the RO region.)
 	 */
 	mmap_add_region(BL31_BASE, BL31_BASE, BL_CODE_END - BL31_BASE,
@@ -189,18 +189,11 @@ void bl31_plat_arch_setup(void)
 
 #if ZX279133_BL31_MMU
 	/*
-	 * DIAGNOSTIC (Phase 1): the boot chain died inside enable_mmu_el3(0)
-	 * — the "enabling MMU" marker printed but "MMU enabled" never did.
-	 * Re-enabled here with fine-grained markers around each step to find
-	 * the exact fault point (console writes are physical-access-safe
-	 * because the MMU is still off at that point; the FIRST console write
-	 * after the MMU enable goes through the new page tables).
-	 */
-	NOTICE("BL31: MMU: about to enable\n");
-	/*
-	 * DIAGNOSTIC: install diagnostic exception vectors so a fault inside
-	 * enable_mmu_el3(0) prints ESR/ELR/FAR on the crash console instead
-	 * of being silently re-ereted by the stock inject_undef64 path.
+	 * Install the platform exception vectors at VBAR_EL3 before enabling the
+	 * MMU, so a fault during/after translation setup is reported on the
+	 * crash console instead of being silently re-ereted by the stock
+	 * inject_undef64 path.  zx279133_exc_vectors lives in the BL31 RO window,
+	 * so it stays fetchable once SCTLR_EL3.M=1.
 	 */
 	{
 		extern uint8_t zx279133_exc_vectors[];
@@ -209,18 +202,6 @@ void bl31_plat_arch_setup(void)
 		isb();
 	}
 	enable_mmu_el3(0);
-	NOTICE("BL31: MMU: enabled OK (sctlr=%08llx)\n",
-	       (unsigned long long)read_sctlr_el3());
-#else
-	/*
-	 * Phase 1 ships MMU-off: enable_mmu_el3(0) hangs this SoC's bus at the
-	 * SCTLR_EL3.M write even though the page tables, TCR and MAIR are all
-	 * verified correct (walk chain valid end to end — see the root-cause
-	 * note on ZX279133_BL31_MMU in platform_def.h).  U-Boot proper enables
-	 * its own MMU, so the full chain is board-verified working MMU-off.
-	 * Set ZX279133_BL31_MMU=1 to re-attempt the MMU-on path (follow-up).
-	 */
-	NOTICE("BL31: MMU disabled — EL3 monitor runs MMU-off\n");
 #endif
 }
 
