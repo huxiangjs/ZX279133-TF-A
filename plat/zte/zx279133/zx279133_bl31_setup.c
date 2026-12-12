@@ -141,6 +141,15 @@ static const mmap_region_t zx279133_mmap[] = {
 			MT_DEVICE | MT_RW | MT_SECURE),
 	MAP_REGION_FLAT(ZX279133_REBOOT_REG_BASE, PAGE_SIZE,
 			MT_DEVICE | MT_RW | MT_SECURE),
+	MAP_REGION_FLAT(ZX279133_MAILBOX_BASE, ZX279133_MAILBOX_SIZE,
+			MT_DEVICE | MT_RW | MT_SECURE),
+	/*
+	 * The bootrom's CPU release slot (ZX279133_CPU1_RELEASE_SLOT, 0x21fff0)
+	 * lives at the top of the SRAM block; map its page so PSCI CPU_ON can
+	 * arm it with the MMU on.
+	 */
+	MAP_REGION_FLAT(0x21f000, PAGE_SIZE,
+			MT_DEVICE | MT_RW | MT_SECURE),
 	{ 0 }
 };
 
@@ -203,6 +212,27 @@ void bl31_plat_arch_setup(void)
 	}
 	enable_mmu_el3(0);
 #endif
+}
+
+/*
+ * Secondary CPU warm boot MMU enable (TF-A's el3_enable_mmu routes here).
+ *
+ * The released secondary arrives at the release trampoline with the MMU
+ * off; bl31_warm_entrypoint re-initialises SCTLR/SCR/VBAR/tpidr and then
+ * re-enables translation through this hook.  The page tables themselves
+ * were built once on the cold path (init_xlat_tables); enable_mmu_el3
+ * only (re)loads TTBR/TCR/SCTLR from the same context, so running it on a
+ * second core while the primary uses the same tables is safe (the
+ * descriptor values are identical — no rebuild, no zeroing).
+ *
+ * The warm path passes DISABLE_DCACHE on platforms without
+ * HW_ASSISTED_COHERENCY: the secondary's data cache stays off until
+ * psci_do_pwrup_cache_maintenance() turns it on with proper stack
+ * maintenance (that is the standard non-coherent-cluster arrangement).
+ */
+void bl31_plat_enable_mmu(uint32_t flags)
+{
+	enable_mmu_el3(flags);
 }
 
 unsigned int plat_get_syscnt_freq2(void)

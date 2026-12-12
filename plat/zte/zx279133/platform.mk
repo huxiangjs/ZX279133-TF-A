@@ -38,9 +38,16 @@ PROGRAMMABLE_RESET_ADDRESS := 1
 # errata report) visible on the PL011 console. Lower once the chain is stable.
 LOG_LEVEL := 40
 
-# Phase 1: only CPU0 runs at cold boot; CPU1 release (PSCI CPU_ON) is stubbed
-# until the SoC CPU hotplug mechanism is reverse-engineered (Phase 2 — see
-# AGENTS.md: the physical release exists in no available reference).
+# Phase 2: CPU_ON is implemented (zx279133_pm.c: the bootrom CPU-release slot
+# @0x21fff0 + SEV, with the secondary's arrival stamped into the boot mailbox;
+# RE_findings.md §19.8).  COLD_BOOT_SINGLE_CPU stays 1: the flag ONLY drives
+# the cold-boot entrypoint assembly (_secondary_cold_boot ->
+# plat_is_my_cpu_primary/plat_secondary_cold_boot_setup, neither of which this
+# port implements).  The PSCI power-domain framework is topology-driven (2
+# cores) and initialises CPU1's affinity state to OFF independently, so PSCI
+# CPU_ON works with the single-CPU cold-boot optimisation — and flipping to 0
+# would add a cold-boot-hook failure mode (a wrong plat_is_my_cpu_primary
+# parks CPU0 -> dead board) for no CPU_ON benefit.
 COLD_BOOT_SINGLE_CPU := 1
 
 ENABLE_SVE_FOR_NS := 0

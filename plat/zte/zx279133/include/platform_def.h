@@ -12,6 +12,8 @@
  *   Timer:     ARMv8 generic timer, CNTFRQ = 25 MHz; vendor counter-block
  *              enable register @ 0x700000 (bit 0, EL3-only write)
  *   Reboot:    control register @ 0x10e10204 (bit 0 = reset, board-verified)
+ *   SRAM:      boot mailbox @ 0x204000 (secondary arrival stamps); bootrom
+ *              CPU release slot @ 0x21fff0 (PSCI CPU_ON mechanism, §19.8)
  */
 
 #ifndef PLATFORM_DEF_H
@@ -62,12 +64,13 @@
  * 0x9ff00000, the high half) faults on its first instruction fetch.  A
  * 48-bit space makes the base table a level-0 table whose single entry
  * covers the whole VA range, so TTBR0 reaches 0x9ff00000 correctly.
- * Worst-case table count for the Phase 1 map (L0 + one L1/L2 per 2 MiB
- * block touched) is 7 — give it 8.
+ * The production map adds the boot-mailbox SRAM (0x204000) and the bootrom
+ * release-slot page (0x21f000) — two more 2 MiB blocks, two more L2 tables.
+ * Headroom 12 is comfortable for that set plus growth.
  */
 #define PLAT_PHY_ADDR_SPACE_SIZE		(ULL(1) << 48)
 #define PLAT_VIRT_ADDR_SPACE_SIZE		(ULL(1) << 48)
-#define MAX_XLAT_TABLES			U(8)
+#define MAX_XLAT_TABLES			U(12)
 #define MAX_MMAP_REGIONS			U(16)
 
 /*
@@ -131,6 +134,39 @@
 
 /* Reboot control register (vendor reset_cpu, board-verified) */
 #define ZX279133_REBOOT_REG			ULL(0x10e10204)
+
+/*
+ * Bootrom CPU release slot (on-chip SRAM, top 16 bytes of the 0x200000
+ * block).  The bootrom runs on both cores at cold boot; each core clears
+ * the slot, and the secondary (MPIDR Aff0 != 0) then parks in a WFE loop
+ * waiting for a non-zero 64-bit target there (decoded bootrom + board-
+ * verified release: RE_findings.md §19.8).  PSCI CPU_ON arms the slot with
+ * the release trampoline's address + SEV to release the core.  Nothing in
+ * the vendor images ever references this slot — the vendor product runs
+ * single-core; this is a latent bootrom feature.
+ */
+#define ZX279133_CPU1_RELEASE_SLOT		ULL(0x21fff0)
+
+/*
+ * CPU boot mailbox (on-chip SRAM) @ 0x204000.  Per-cpu 64-bit slot at
+ * MAILBOX + cpu*8 — in production the secondary's release trampoline
+ * stamps its MPIDR here as the arrival proof pwr_domain_on polls (the
+ * vendor EL3 monitor used the same slots to hand secondaries their entry
+ * point; that mechanism does not exist on this chip — see §19.8).  NOTE:
+ * this SRAM window is NOT reachable from EL2 U-Boot (md.l 0x204000 data-
+ * aborts — the region is absent from U-Boot's MMU map), so only EL3 (BL31,
+ * mapped below) may touch it.
+ */
+#define ZX279133_MAILBOX_BASE			ULL(0x204000)
+#define ZX279133_MAILBOX_SIZE			ULL(0x1000)
+
+/*
+ * Bounded iteration count for the CPU_ON arrival poll.  The released core
+ * answers in well under a millisecond (the release is a WFE wake); this
+ * only bounds a stuck release so pwr_domain_on reports an error instead of
+ * spinning forever with the target's PSCI lock held.
+ */
+#define ZX279133_CPU_ON_TIMEOUT		U(0x100000)
 /*
  * Page-aligned base of the reboot control block for the BL31 MMU mapping.
  * xlat_tables_v2 rejects a non-page-aligned region base (mmap_add_region_check
