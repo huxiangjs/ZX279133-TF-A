@@ -62,6 +62,7 @@
 #include <lib/psci/psci.h>
 #include <plat/common/platform.h>
 #include <platform_def.h>
+#include <zx279133_gic.h>
 
 extern void zx279133_gic_cpuif_off(void);
 /* PSCI CPU_ON release trampoline (zx279133_vectors.S) */
@@ -138,29 +139,21 @@ static void zx_pwr_domain_on_finish(const psci_power_state_t *target_state)
 	 * secondary GIC bring-up).
 	 */
 	unsigned int pos = plat_my_core_pos();
-	uintptr_t gicr = GICR_BASE + (uintptr_t)pos * U(0x20000);
 
 	gicv3_rdistif_init(pos);
 	gicv3_cpuif_enable(pos);
 
 	/*
-	 * SGI/PPI group fix (board-verified root cause of the secondary's
-	 * dead IPI/timer path): on this GIC the SGIs and PPIs reset to
-	 * Group-0 (secure), which the distributor routes to EL3 — the
-	 * non-secure kernel (EL1/EL2) never sees them, so smp_call_function
-	 * IPIs and the arch-timer PPI never reach the core.  The kernel
-	 * cannot fix this itself: writing GICR_IGROUPR0 from non-secure
-	 * state does not stick (board-probed — the SGI half reads back 0).
-	 * BL31 runs at EL3 and its writes land, so configure the whole
-	 * SGI+PPI frame as non-secure Group-1 and enabled here, before the
-	 * core is ERET'd to the kernel.  (SGI/PPI registers live at
-	 * rdist_base + 0x10000; rdist_base = GICR_BASE + pos * 0x20000.)
+	 * SGI/PPI group + enable fixup — the same board-verified treatment
+	 * the primary gets in zx279133_gic_init(): without it the secondary's
+	 * SGIs/PPIs stay Group-0 (secure, EL3-routed) and its IPI/timer path
+	 * is dead.  The kernel cannot fix this itself (non-secure writes to
+	 * the SGI group/enable state are gated by GICR_IGRPMODR0); BL31 at
+	 * EL3 configures the whole SGI+PPI frame as non-secure Group-1 and
+	 * enabled before the core is ERET'd to the kernel.  Full root-cause
+	 * note: zx279133_gic_sgi_ppi_fixup() in zx279133_gicv3.c.
 	 */
-	mmio_write_32(gicr + 0x10d00, 0x00000000U);	/* IGRPmodr0:  -> G1 */
-	mmio_write_32(gicr + 0x10080, 0xffffffffU);	/* IGROUPR0:   SGI+PPI = Group-1 */
-	mmio_write_32(gicr + 0x10100, 0xffffffffU);	/* ISENABLER0: enable  SGI+PPI */
-	dsb();
-	isb();
+	zx279133_gic_sgi_ppi_fixup(pos);
 }
 
 static void zx_pwr_domain_off(const psci_power_state_t *target_state)

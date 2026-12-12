@@ -180,63 +180,18 @@
 #define ZX279133_SYS_CNTFRQ			UL(25000000)
 
 /*
- * GIC interrupt properties: SGIs 0-15 as secure Group 1S (qemu pattern,
- * SDEI-less variant). BL31 itself is interrupt-driven by nothing (delay
- * timer is counter-polled), the table just gives the distributor a sane
- * Group0/1S split for the non-secure world that follows.
+ * GIC interrupt properties: none.  This minimal monitor has no
+ * secure-world interrupt consumers, and the SGIs/PPIs must stay at the
+ * GICv3 driver's G1NS default for the non-secure kernel to receive
+ * IPIs/timer PPIs on every core.
+ *
+ * The qemu-style ZX279133_IRQ_SEC_SGI_* / PLATFORM_G1S_PROPS table that
+ * used to live here is REMOVED on purpose — do not re-add it: pinning
+ * SGI 0-15 to G1S (IGRPMODR=1) makes this GIC block the non-secure
+ * kernel's writes to the SGI group/enable state, which permanently
+ * kills IPI reception on the core that carries the pin (board-proven
+ * root cause of the intermittent silent dual-core hangs — see
+ * zx279133_gicv3.c).
  */
-#define ZX279133_IRQ_SEC_SGI_0			U(0)
-#define ZX279133_IRQ_SEC_SGI_1			U(1)
-#define ZX279133_IRQ_SEC_SGI_2			U(2)
-#define ZX279133_IRQ_SEC_SGI_3			U(3)
-#define ZX279133_IRQ_SEC_SGI_4			U(4)
-#define ZX279133_IRQ_SEC_SGI_5			U(5)
-#define ZX279133_IRQ_SEC_SGI_6			U(6)
-#define ZX279133_IRQ_SEC_SGI_7			U(7)
-#define ZX279133_IRQ_SEC_SGI_8			U(8)
-#define ZX279133_IRQ_SEC_SGI_9			U(9)
-#define ZX279133_IRQ_SEC_SGI_10			U(10)
-#define ZX279133_IRQ_SEC_SGI_11			U(11)
-#define ZX279133_IRQ_SEC_SGI_12			U(12)
-#define ZX279133_IRQ_SEC_SGI_13			U(13)
-#define ZX279133_IRQ_SEC_SGI_14			U(14)
-#define ZX279133_IRQ_SEC_SGI_15			U(15)
-
-#define PLATFORM_G1S_PROPS(grp)						\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_0, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_1, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_2, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_3, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_4, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_5, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_6, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_7, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_8, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_9, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_10, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_11, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_12, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_13, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_14, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE),				\
-	INTR_PROP_DESC(ZX279133_IRQ_SEC_SGI_15, GIC_HIGHEST_SEC_PRIORITY,	\
-		       (grp), GIC_INTR_CFG_EDGE)
-
-/* No interrupts are routed to secure Group 0 on this minimal monitor. */
-#define PLATFORM_G0_PROPS(grp)
 
 #endif /* PLATFORM_DEF_H */
