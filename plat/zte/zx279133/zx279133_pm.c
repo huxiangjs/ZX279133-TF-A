@@ -40,13 +40,18 @@
  * routes the core into psci_warmboot_entrypoint -> psci_cpu_on_finish ->
  * ERET to the guest entry point the kernel passed in the CPU_ON call.
  *
- * NOTE on CPU_OFF/CPU_ON cycling: the slot mechanism releases a core that
- * is parked in the BOOTROM loop (cold boot).  A core that has been turned
- * off later (pwr_domain_off below only quiesces its GIC interfaces — this
- * SoC's production power-down path is unimplemented) parks wherever TF-A
- * parks it, and a second CPU_ON will not re-release it through the slot.
- * SMP boot (the goal) is a single CPU_ON per core from the cold-boot park
- * state and is unaffected.
+ * NOTE on CPU_OFF/CPU_ON cycling: CPU_OFF offlines the CALLING core (the
+ * kernel makes the target run the SMC on itself).  It quiesces the core's
+ * GIC interfaces and parks it in a re-releasable WFE loop (pwr_domain_pwr_
+ * down -> zx_park_for_re_release) that watches the SAME bootrom release
+ * slot; CPU_ON re-arms that slot, so one release mechanism serves both the
+ * cold-boot park state and a later CPU_OFF park state and repeated off/on
+ * cycles work (four consecutive kernel hotplug cycles board-verified).
+ * The vendor PCU power-down/up sequence is decoded (RE §19.2) but is
+ * deliberately NOT used: board testing showed it resets the SoC across a
+ * hotplug OFF->ON (see pwr_domain_pwr_down).  The park is a soft offline —
+ * the core stays powered in WFE — which is power-neutral for the rest of
+ * the system and reliable.
  */
 
 #include <arch.h>
@@ -61,6 +66,8 @@
 extern void zx279133_gic_cpuif_off(void);
 /* PSCI CPU_ON release trampoline (zx279133_vectors.S) */
 extern void zx_cpu1_release_trampoline(void);
+/* PSCI CPU_OFF parking loop (zx279133_vectors.S) — never returns */
+extern void zx_park_for_re_release(void) __attribute__((__noreturn__));
 
 static int zx_pwr_domain_on(u_register_t mpidr)
 {
@@ -100,7 +107,10 @@ static int zx_pwr_domain_on(u_register_t mpidr)
 	 * PSCI lock across this hook, and the core only takes that lock later
 	 * (psci_warmboot_entrypoint).  The stamp lives in device memory, so
 	 * no cache maintenance is needed on either side.  Re-SEV periodically
-	 * in case the wake event was consumed before the core re-entered WFE.
+	 * in case the wake event was consumed before the core (re-entered the
+	 * park loop's WFE after a CPU_OFF, or the bootrom loop after a cold
+	 * boot).  The release slot stays armed until the next CPU_OFF, so a
+	 * single arm is enough; only the wake event needs repeating.
 	 */
 	for (timeout = 0; timeout < ZX279133_CPU_ON_TIMEOUT; timeout++) {
 		if ((timeout & 0xffffU) == 0U)
@@ -155,7 +165,50 @@ static void zx_pwr_domain_on_finish(const psci_power_state_t *target_state)
 
 static void zx_pwr_domain_off(const psci_power_state_t *target_state)
 {
+	unsigned int cpu = plat_my_core_pos();
+
+	(void)target_state;
+
+	/*
+	 * Runs ON the core being offlined (PSCI CPU_OFF offlines the calling
+	 * core).  Quiesce its GIC interfaces, then clear the bootrom release
+	 * slot: the parking loop (pwr_domain_pwr_down below) watches that slot,
+	 * and a stale trampoline address left in it from the core's previous
+	 * CPU_ON would re-trigger the branch the instant the core parks.
+	 */
 	zx279133_gic_cpuif_off();
+	mmio_write_64(ZX279133_CPU1_RELEASE_SLOT, 0);
+	dsb();
+
+	NOTICE("CPU_OFF: cpu %u quiesced, parking\n", cpu);
+}
+
+/*
+ * PSCI CPU_OFF power-down (runs ON the core being offlined, after
+ * pwr_domain_off).  Parks the core in a re-releasable WFE loop (with the
+ * MMU/caches down, see zx_park_for_re_release) until PSCI CPU_ON re-arms
+ * the release slot.  This hook never returns, which also keeps TF-A from
+ * falling into psci_pwrdown_cpu_end_terminal()'s WFI-and-panic.
+ *
+ * Why a soft park and NOT the vendor PCU power-down: the PCU sequence is
+ * fully decoded (RE_findings §19.2, FUN_8808c408/c4ac — PCU[cpu]=0x213,
+ * PCU[0x30]=0xccccc, PCU[0xfc] field=3, and the power-up mirror), and it
+ * was implemented and board-tested here.  On this chip it is unusable for
+ * OFF/ON cycling: the power-down trigger is accepted (busy sets) but the
+ * powered bit never lands on a core that is not actively handshaking
+ * (DIAG3 §19.7), and a power-down + power-up cycle across a kernel
+ * hotplug OFF->ON reset the whole SoC right after the secondary rejoined
+ * (board-verified 2026-12-12).  The WFE park is power-neutral for the
+ * offline core's neighbours and gives a clean, repeatable OFF->ON (four
+ * consecutive kernel hotplug cycles board-verified).  True per-core
+ * power-down would need the PCU handshake root-caused on real hardware.
+ */
+static void zx_pwr_domain_pwr_down(const psci_power_state_t *target_state)
+{
+	(void)target_state;
+
+	/* Never returns: parks with the MMU/caches down, watching the slot. */
+	zx_park_for_re_release();
 }
 
 static void zx_system_reset(void)
@@ -186,6 +239,7 @@ static const plat_psci_ops_t zx_psci_ops = {
 	.pwr_domain_on = zx_pwr_domain_on,
 	.pwr_domain_off = zx_pwr_domain_off,
 	.pwr_domain_on_finish = zx_pwr_domain_on_finish,
+	.pwr_domain_pwr_down = zx_pwr_domain_pwr_down,
 	.system_reset = zx_system_reset,
 	.system_off = zx_system_off,
 };

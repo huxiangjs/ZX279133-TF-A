@@ -261,6 +261,54 @@ func zx_cpu1_release_trampoline
 endfunc zx_cpu1_release_trampoline
 
 /*
+ * zx_park_for_re_release — PSCI CPU_OFF parking loop, called from
+ * zx_pwr_domain_pwr_down ON THE CORE BEING OFFLINED (CPU_OFF offlines the
+ * calling core; the kernel makes the target execute the SMC on itself).
+ *
+ * This is a soft offline: the core is not power-downed (the vendor PCU
+ * sequence is decoded — RE §19.2 — but board testing showed it resets the
+ * SoC across a hotplug OFF->ON, so it is deliberately not used).  Instead
+ * the core parks here, re-releasable, until PSCI CPU_ON re-arms the
+ * bootrom release slot.
+ *
+ * First drop the MMU and the instruction cache (the data cache was already
+ * disabled by psci_do_pwrdown_cache_maintenance before pwr_domain_off).
+ * That makes the parked context equivalent to the cold-boot bootrom context
+ * (EL3, MMU off, caches off), so when the slot is re-armed the release
+ * trampoline -> bl31_warm_entrypoint (which re-enables the MMU itself) sees
+ * exactly the state it expects.  The BL31 window is flat (VA == PA), so
+ * code and the warm-boot stack stay fetchable with the MMU off.
+ *
+ * The park loop mirrors the bootrom's own secondary loop: WFE, load the
+ * slot, branch if non-zero.  CPU_ON re-arms the SAME slot
+ * (ZX279133_CPU1_RELEASE_SLOT) and pulses SEV, so one release mechanism
+ * serves both a cold-boot parked core (bootrom loop) and this loop.  It is
+ * also why pwr_domain_off clears the slot before parking: a stale
+ * trampoline address left in the slot would otherwise re-trigger the branch
+ * immediately.
+ *
+ * Does not return.
+ */
+	.globl	zx_park_for_re_release
+func zx_park_for_re_release
+	/* Drop MMU + instruction cache (data cache is already off). */
+	mrs	x0, sctlr_el3
+	mov_imm	x3, SCTLR_M_BIT | SCTLR_I_BIT | SCTLR_C_BIT
+	bic	x0, x0, x3
+	msr	sctlr_el3, x0
+	isb
+
+	/* Park: WFE until the release slot is armed, then branch to it. */
+	mov_imm	x1, ZX279133_CPU1_RELEASE_SLOT
+1:	wfe
+	ldr	x2, [x1]
+	cbz	x2, 1b
+	dsb	sy
+	isb
+	br	x2
+endfunc zx_park_for_re_release
+
+/*
  * Warm boot stack for the released secondary (see the trampoline above).
  * Sized like the cold-boot image stack (PLATFORM_STACK_SIZE); .bss so it
  * costs nothing in the image and lands in the BL31 RW window.
