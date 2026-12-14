@@ -23,12 +23,15 @@
 #include <plat/common/common_def.h>
 
 /*
- * BL31 lives in the top 1 MiB of DDR (0x9ff00000 - 0xa0000000).
- * U-Boot hides that window via CONFIG_SYS_MEM_TOP_HIDE=0x100000, so nothing
- * else in the chain touches it. BL31 stays resident forever (PSCI vectors,
- * stacks, and its page tables live inside this window).
+ * BL31 lives in the top 576 KiB of DDR (0x9ff70000 - 0xa0000000).  This is
+ * the exact region the Linux DTS reserves for the EL3 monitor / PSCI
+ * (secmon_reserved: buffer@9ff70000, reg = <0x0 0x9ff70000 0x0 0x00090000>,
+ * no-map), so the kernel never allocates over BL31's resident state.
+ * U-Boot hides the same window via CONFIG_SYS_MEM_TOP_HIDE=0x90000, so
+ * nothing else in the chain touches it either. BL31 stays resident forever
+ * (PSCI vectors, stacks, and its page tables live inside this window).
  */
-#define BL31_BASE				ULL(0x9ff00000)
+#define BL31_BASE				ULL(0x9ff70000)
 #define BL31_LIMIT				ULL(0xa0000000)
 #define BL31_SIZE				(BL31_LIMIT - BL31_BASE)
 
@@ -61,9 +64,9 @@
  * entry).  TF-A's xlat_tables_v2 only ever uses TTBR0 — with a smaller
  * address space (e.g. 39-bit → base level 1) the base table lands in TTBR0
  * which then only covers the LOW half of the address space, and BL31 (at
- * 0x9ff00000, the high half) faults on its first instruction fetch.  A
+ * 0x9ff70000, the high half) faults on its first instruction fetch.  A
  * 48-bit space makes the base table a level-0 table whose single entry
- * covers the whole VA range, so TTBR0 reaches 0x9ff00000 correctly.
+ * covers the whole VA range, so TTBR0 reaches 0x9ff70000 correctly.
  * The production map adds the boot-mailbox SRAM (0x204000) and the bootrom
  * release-slot page (0x21f000) — two more 2 MiB blocks, two more L2 tables.
  * Headroom 12 is comfortable for that set plus growth.

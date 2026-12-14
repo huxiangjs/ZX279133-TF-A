@@ -183,9 +183,11 @@ void bl31_plat_arch_setup(void)
 	 *       executable too.
 	 *   [BL_CODE_END, BL31_LIMIT)  .data/.stacks/.bss/.per_cpu/.xlat_table/
 	 *       .coherent_ram, READ-WRITE.  Execute-never is fine — none of it
-	 *       is ever fetched.  (readelf confirms .data starts exactly at
-	 *       BL_CODE_END == __RO_END__ == 0x9ff06000, so nothing writable is
-	 *       in the RO region.)
+	 *       is ever fetched.  (BL_CODE_END is IMPORT_SYM(__RO_END__) — the
+	 *       linker symbol at the end of the RO section — so it tracks
+	 *       BL31_BASE: with the 0x6000 RO region it lands at 0x9ff76000,
+	 *       and readelf confirms .data starts exactly there, so nothing
+	 *       writable is in the RO region.)
 	 */
 	mmap_add_region(BL31_BASE, BL31_BASE, BL_CODE_END - BL31_BASE,
 			MT_MEMORY | MT_RO | MT_SECURE);
