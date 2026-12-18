@@ -128,6 +128,39 @@ entry_point_info_t *bl31_plat_get_next_image_ep_info(uint32_t type)
 void bl31_platform_setup(void)
 {
 	zx279133_gic_init();
+
+	/*
+	 * Enable CCI-400 S2 snoop (0x01903000 bit0) for coherent DMA.
+	 *
+	 * Board-proven 2026-12-18: this register is SECURE-WORLD-ONLY -
+	 * RAZ/WI from EL1/EL2 (the Linux kernel always reads 0x0 and cannot
+	 * enable it), but EL3 writes stick. The boot chain leaves S2 snoop
+	 * disabled (bit0=0; bit30=1 comes from boot0), and coherent AXI DMA
+	 * (USB AXI 0x20022002) without S2 snoop wedges the xHCI command
+	 * engine (CRCR/doorbell RAZ/WI, zero USB enumeration). The kernel
+	 * trusts this enablement and keeps coherent DMA, so S2 MUST be
+	 * enabled here on every boot.
+	 *
+	 * Write value = keep all boot-chain bits, set bit30+bit0
+	 * (0x40000001; same pair the ZWRT xHCI patch uses for its EL1-side
+	 * attempt, which is ineffective on this silicon).
+	 */
+	{
+		uint32_t val;
+		uintptr_t cci_s2 = 0x01903000;
+
+		val = mmio_read_32(cci_s2);
+		mmio_write_32(cci_s2, val | 0x40000001U);
+		isb();
+		val = mmio_read_32(cci_s2);
+
+		if (val & 1U) {
+			NOTICE("BL31: CCI-400 S2 snoop enabled (0x%08x)\n", val);
+		} else {
+			NOTICE("BL31: WARNING: CCI-400 S2 snoop enable FAILED (0x%08x); USB coherent DMA may not enumerate\n",
+			       val);
+		}
+	}
 }
 
 static const mmap_region_t zx279133_mmap[] = {
@@ -149,6 +182,9 @@ static const mmap_region_t zx279133_mmap[] = {
 	 * arm it with the MMU on.
 	 */
 	MAP_REGION_FLAT(0x21f000, PAGE_SIZE,
+			MT_DEVICE | MT_RW | MT_SECURE),
+	/* CCI-400 S2 snoop control register probe (0x01903000) */
+	MAP_REGION_FLAT(0x01903000, PAGE_SIZE,
 			MT_DEVICE | MT_RW | MT_SECURE),
 	{ 0 }
 };
